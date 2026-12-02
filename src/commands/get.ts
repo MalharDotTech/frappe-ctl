@@ -7,6 +7,8 @@ interface GetArgs {
   filters: FrappeFilter[];
   fields?: string[];
   limit: number;
+  offset?: number;
+  orderBy?: string;
   format?: string;
   sparse?: boolean;
   stripMeta?: boolean;
@@ -24,16 +26,36 @@ export async function cmdGet(client: FrappeClient, args: GetArgs): Promise<void>
       filters: args.filters,
       fields: args.fields,
       limit: args.limit,
+      limitStart: args.offset,
+      orderBy: args.orderBy,
     });
     printDocs(docs, fmt, opts);
   }
 }
 
-// Parse --filter "status=Open" or "status!=Open" or "date>=2024-01-01"
-const FILTER_RE = /^([^=!<>]+)(!=|>=|<=|>|<|=)(.+)$/;
+// Parse --filter "status=Open", "date>=2024-01-01", "status in Open,Closed", "name like %Acme%"
+const WORD_FILTER_RE = /^([A-Za-z_][A-Za-z0-9_.]*)\s+(not\s+in|not\s+like|in|like|is)\s+(.+)$/i;
+const SYMBOL_FILTER_RE = /^([^=!<>]+)(!=|>=|<=|>|<|=)(.+)$/;
 
 export function parseFilter(raw: string): FrappeFilter {
-  const m = FILTER_RE.exec(raw.trim());
-  if (!m) throw new Error(`Invalid filter '${raw}'. Use: field=value, field!=value, field>=value`);
-  return [m[1]!.trim(), m[2]!.trim(), m[3]!.trim()];
+  const trimmed = raw.trim();
+  const wm = WORD_FILTER_RE.exec(trimmed);
+  if (wm) {
+    const field = wm[1]!.trim();
+    const op = wm[2]!.toLowerCase().replace(/\s+/g, " ");
+    const val = wm[3]!.trim();
+    if (field && val) return [field, op, val];
+  }
+
+  const m = SYMBOL_FILTER_RE.exec(trimmed);
+  if (m) {
+    const field = m[1]!.trim();
+    const op = m[2]!.trim();
+    const val = m[3]!.trim();
+    if (field && val) return [field, op, val];
+  }
+
+  throw new Error(
+    `Invalid filter '${raw}'. Use: field=value, field!=value, field>=value, field like %val%, field in a,b`,
+  );
 }

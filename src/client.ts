@@ -25,6 +25,29 @@ export class FrappeRequestError extends Error {
   }
 }
 
+const DEFAULT_TIMEOUT_MS = 30_000;
+const DEFAULT_RETRY_DELAYS_MS = [500, 1500];
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+
+export function resolveTimeoutMs(explicit?: number): number {
+  if (explicit !== undefined && Number.isFinite(explicit) && explicit > 0) return explicit;
+  const raw = process.env["FRAPPE_CTL_TIMEOUT_MS"];
+  if (raw !== undefined) {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return DEFAULT_TIMEOUT_MS;
+}
+
+function parseRetryAfterMs(header: string | null, capMs: number): number | undefined {
+  if (!header) return undefined;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, capMs);
+  const dateMs = Date.parse(header) - Date.now();
+  if (Number.isFinite(dateMs) && dateMs > 0) return Math.min(dateMs, capMs);
+  return undefined;
+}
+
 export interface FrappeClientConfig {
   url: string;
   // Self-hosted: API key auth (ADR-001 — NOT Bearer, NOT Basic)
@@ -32,11 +55,17 @@ export interface FrappeClientConfig {
   apiSecret?: string;
   // Frappe Cloud OAuth: Bearer token path (ADR-009 — distinct from api_key path)
   bearerToken?: string;
+  // Per-request timeout in ms (defaults to FRAPPE_CTL_TIMEOUT_MS or 30_000)
+  timeoutMs?: number;
+  // Backoff delays in ms for GET-only retries (ADR-029)
+  retryDelaysMs?: number[];
 }
 
 export class FrappeClient {
   private readonly baseUrl: string;
   private readonly authHeader: string;
+  private readonly timeoutMs: number;
+  private readonly retryDelaysMs: number[];
 
   constructor(config: FrappeClientConfig) {
     // Strip trailing slash — every endpoint we build starts with /
@@ -48,6 +77,42 @@ export class FrappeClient {
       // API key path — Authorization: token key:secret (Frappe-specific, NOT standard Bearer)
       this.authHeader = `token ${config.apiKey ?? ""}:${config.apiSecret ?? ""}`;
     }
+    this.timeoutMs = resolveTimeoutMs(config.timeoutMs);
+    this.retryDelaysMs = config.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  }
+
+  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+    // Only retry idempotent GETs — never POST/PUT/DELETE mutations (ADR-029)
+    const isGet = (init.method ?? "GET").toUpperCase() === "GET";
+    const maxAttempts = isGet ? this.retryDelaysMs.length + 1 : 1;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      try {
+        const res = await fetch(url, {
+          ...init,
+          signal: AbortSignal.timeout(this.timeoutMs),
+        });
+        if (isGet && RETRYABLE_STATUSES.has(res.status) && attempt < maxAttempts - 1) {
+          const delay = parseRetryAfterMs(res.headers.get("Retry-After"), this.timeoutMs)
+            ?? this.retryDelaysMs[attempt]!;
+          await res.body?.cancel().catch(() => {});
+          await Bun.sleep(delay);
+          continue;
+        }
+        return res;
+      } catch (err) {
+        if (attempt < maxAttempts - 1) {
+          await Bun.sleep(this.retryDelaysMs[attempt]!);
+          continue;
+        }
+        const name = (err as { name?: string })?.name;
+        if (name === "TimeoutError" || name === "AbortError") {
+          throw new FrappeRequestError(0, `Request timed out after ${this.timeoutMs}ms`);
+        }
+        throw new FrappeRequestError(0, `Network error: ${(err as Error).message}`);
+      }
+    }
+    throw new FrappeRequestError(0, "Network error: retry loop exhausted");
   }
 
   private async request<T>(
@@ -67,12 +132,7 @@ export class FrappeClient {
       fetchBody = JSON.stringify(body);
     }
 
-    let res: Response;
-    try {
-      res = await fetch(url, { method, headers, body: fetchBody });
-    } catch (err) {
-      throw new FrappeRequestError(0, `Network error: ${(err as Error).message}`);
-    }
+    const res = await this.fetchWithTimeout(url, { method, headers, body: fetchBody });
 
     // Bun 1.3.x res.text() truncates at 64KB — arrayBuffer() accumulates all chunks
     const text = new TextDecoder().decode(await res.arrayBuffer());
@@ -248,16 +308,11 @@ export class FrappeClient {
     form.append("is_private", String(isPrivate));
     form.append("file", new Blob([fileBuffer]), filename);
 
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        method: "POST",
-        headers: { Authorization: this.authHeader },
-        body: form,
-      });
-    } catch (err) {
-      throw new FrappeRequestError(0, `Network error: ${(err as Error).message}`);
-    }
+    const res = await this.fetchWithTimeout(url, {
+      method: "POST",
+      headers: { Authorization: this.authHeader },
+      body: form,
+    });
 
     // Bun 1.3.x res.text() truncates at 64KB — arrayBuffer() accumulates all chunks
     const text = new TextDecoder().decode(await res.arrayBuffer());
@@ -282,15 +337,13 @@ export class FrappeClient {
     if (printFormat) params.set("format", printFormat);
 
     const url = `${this.baseUrl}/api/method/frappe.utils.print_format.download_pdf?${params.toString()}`;
-    let res: Response;
-    try {
-      res = await fetch(url, { headers: { Authorization: this.authHeader } });
-    } catch (err) {
-      throw new FrappeRequestError(0, `Network error: ${(err as Error).message}`);
-    }
+    const res = await this.fetchWithTimeout(url, {
+      method: "GET",
+      headers: { Authorization: this.authHeader },
+    });
     if (!res.ok) {
       // Bun 1.3.x res.text() truncates at 64KB — arrayBuffer() accumulates all chunks
-    const text = new TextDecoder().decode(await res.arrayBuffer());
+      const text = new TextDecoder().decode(await res.arrayBuffer());
       throw new FrappeRequestError(res.status, `HTTP ${res.status} ${res.statusText}`, text.slice(0, 200));
     }
     return new Uint8Array(await res.arrayBuffer());
@@ -354,8 +407,10 @@ export interface ReportColumn {
   fieldtype: string;
 }
 
+export type ReportRow = unknown[] | Record<string, unknown>;
+
 export interface ReportResult {
   columns: ReportColumn[];
-  result: unknown[][];
+  result: ReportRow[];
   message?: string;
 }

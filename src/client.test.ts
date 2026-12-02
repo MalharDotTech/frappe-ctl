@@ -180,7 +180,7 @@ describe("FrappeClient — error handling", () => {
 
   it("throws on network error (no status code)", async () => {
     spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("ECONNREFUSED"));
-    const client = makeClient();
+    const client = new FrappeClient({ ...TEST_CONFIG, retryDelaysMs: [] });
     try {
       await client.listDocs("User");
       throw new Error("should have thrown");
@@ -219,7 +219,7 @@ describe("FrappeClient — error handling", () => {
     it("on network failure", async () => {
       spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("ECONNREFUSED"));
       try {
-        await makeClient().listDocs("User");
+        await new FrappeClient({ ...TEST_CONFIG, retryDelaysMs: [] }).listDocs("User");
         throw new Error("should have thrown");
       } catch (e) {
         assertNoLeak(e);
@@ -237,6 +237,75 @@ describe("FrappeClient — error handling", () => {
         assertNoLeak(e);
       }
     });
+  });
+});
+
+describe("FrappeClient — timeout and GET-only retry (ADR-029)", () => {
+  afterEach(() => spyOn(globalThis, "fetch").mockRestore());
+
+  it("retries GET on 503 and succeeds on subsequent attempt", async () => {
+    const spy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("Service Unavailable", { status: 503 }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(userListResponse), { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+
+    const client = new FrappeClient({ ...TEST_CONFIG, retryDelaysMs: [1, 1] });
+    const docs = await client.listDocs("User");
+    expect(docs).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries GET on 429 honoring Retry-After header", async () => {
+    const spy = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response("Too Many Requests", { status: 429, headers: { "Retry-After": "0" } }))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(userGetResponse), { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+
+    const client = new FrappeClient({ ...TEST_CONFIG, retryDelaysMs: [1, 1] });
+    const doc = await client.getDoc("User", "Administrator");
+    expect(doc["name"]).toBe("Administrator");
+    expect(spy).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries GET on transient network error up to max attempts", async () => {
+    const spy = spyOn(globalThis, "fetch")
+      .mockRejectedValueOnce(new Error("ECONNRESET"))
+      .mockRejectedValueOnce(new Error("ECONNRESET"))
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(userListResponse), { status: 200, headers: { "Content-Type": "application/json" } }),
+      );
+
+    const client = new FrappeClient({ ...TEST_CONFIG, retryDelaysMs: [1, 1] });
+    const docs = await client.listDocs("User");
+    expect(docs).toHaveLength(2);
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+
+  it("never retries POST mutations even on 503", async () => {
+    const spy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("Service Unavailable", { status: 503 }),
+    );
+
+    const client = new FrappeClient({ ...TEST_CONFIG, retryDelaysMs: [1, 1] });
+    await expect(client.createDoc("Customer", { customer_name: "Acme" })).rejects.toBeInstanceOf(FrappeRequestError);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+
+  it("throws FrappeRequestError with timeout message on TimeoutError", async () => {
+    const timeoutErr = new DOMException("The operation timed out.", "TimeoutError");
+    spyOn(globalThis, "fetch").mockRejectedValueOnce(timeoutErr);
+
+    const client = new FrappeClient({ ...TEST_CONFIG, timeoutMs: 250, retryDelaysMs: [] });
+    try {
+      await client.listDocs("User");
+      throw new Error("should have thrown");
+    } catch (e) {
+      expect(e).toBeInstanceOf(FrappeRequestError);
+      expect((e as FrappeRequestError).statusCode).toBe(0);
+      expect((e as FrappeRequestError).message).toContain("timed out after 250ms");
+    }
   });
 });
 
