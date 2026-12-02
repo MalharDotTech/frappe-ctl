@@ -246,7 +246,7 @@ export class FrappeClient {
     form.append("doctype", doctype);
     form.append("docname", docname);
     form.append("is_private", String(isPrivate));
-    form.append("file", new Blob([fileBuffer]), filename);
+    form.append("file", new Blob([new Uint8Array(fileBuffer)]), filename);
 
     let res: Response;
     try {

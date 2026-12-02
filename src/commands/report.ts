@@ -1,4 +1,5 @@
 import { FrappeClient, type ReportResult, type ReportColumn } from "../client.ts";
+import { csvEscape } from "../output.ts";
 
 interface ReportArgs {
   reportName: string;
@@ -63,8 +64,8 @@ export async function cmdReport(client: FrappeClient, args: ReportArgs): Promise
   }
 
   // csv
-  console.log(columns.map((c) => c.label).join(","));
+  console.log(columns.map((c) => csvEscape(c.label)).join(","));
   for (const row of rows) {
-    console.log(row.map((v) => String(v ?? "")).join(","));
+    console.log(row.map((v) => csvEscape(v)).join(","));
   }
 }

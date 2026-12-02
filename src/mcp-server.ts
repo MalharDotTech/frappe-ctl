@@ -339,7 +339,7 @@ export async function handleMcpRequest(
       const name = String(params["name"] ?? "");
       const args = (params["arguments"] ?? {}) as Record<string, unknown>;
       const toolResult = await callMcpTool(client, name, args, allowMutations);
-      return { jsonrpc: "2.0", id, result: toolResult };
+      return { jsonrpc: "2.0", id, result: toolResult as unknown as Record<string, unknown> };
     }
 
     default:

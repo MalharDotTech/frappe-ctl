@@ -163,8 +163,9 @@ describe("handleMcpRequest", () => {
       params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "test", version: "1" } },
     }, false);
 
-    expect(res?.result?.serverInfo?.name).toBe("frappe-ctl");
-    expect(res?.result?.capabilities?.tools).toBeDefined();
+    const result = res?.result as Record<string, any> | undefined;
+    expect(result?.serverInfo?.name).toBe("frappe-ctl");
+    expect(result?.capabilities?.tools).toBeDefined();
   });
 
   it("tools/list returns tool array", async () => {
@@ -172,8 +173,9 @@ describe("handleMcpRequest", () => {
       jsonrpc: "2.0", id: 2, method: "tools/list", params: {},
     }, false);
 
-    expect(Array.isArray(res?.result?.tools)).toBe(true);
-    expect(res?.result?.tools?.length).toBeGreaterThan(0);
+    const result = res?.result as Record<string, any> | undefined;
+    expect(Array.isArray(result?.tools)).toBe(true);
+    expect(result?.tools?.length).toBeGreaterThan(0);
   });
 
   it("tools/call dispatches to tool and returns content", async () => {
@@ -185,7 +187,8 @@ describe("handleMcpRequest", () => {
       params: { name: "frappe_count", arguments: { doctype: "Customer" } },
     }, false);
 
-    expect(res?.result?.content?.[0]?.text).toBe("7");
+    const result = res?.result as Record<string, any> | undefined;
+    expect(result?.content?.[0]?.text).toBe("7");
   });
 
   it("notifications/initialized returns null (no response)", async () => {

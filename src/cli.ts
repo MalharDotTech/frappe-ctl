@@ -185,7 +185,7 @@ interface ParsedArgs {
   dryRun: boolean;
 }
 
-function parseArgs(argv: string[]): ParsedArgs {
+export function parseArgs(argv: string[]): ParsedArgs {
   const result: ParsedArgs = { positional: [], flags: {}, filters: [], appVersions: [], agents: [], dryRun: false };
   let i = 0;
 
@@ -232,8 +232,18 @@ function parseArgs(argv: string[]): ParsedArgs {
     ...string[],
   ];
 
+  // Real Frappe DocTypes whose canonical names are PascalCase without spaces
+  const PASCAL_CASE_DOCTYPES = new Set([
+    "DocType",
+    "ToDo",
+    "WebPage",
+    "DocField",
+    "DocPerm",
+    "DocShare",
+  ]);
+
   // Normalize PascalCase DocType → "Title Case" (SalesOrder → Sales Order)
-  if (result.positional[0]) {
+  if (result.positional[0] && !PASCAL_CASE_DOCTYPES.has(result.positional[0])) {
     result.positional[0] = result.positional[0].replace(/([a-z])([A-Z])/g, "$1 $2");
   }
 
@@ -676,15 +686,17 @@ async function main(): Promise<void> {
 
   // Bun 1.3.x doesn't drain stdout before exit when piped — empty write with callback
   // blocks until the underlying stream flushes (fixes 64KB pipe truncation on large JSON)
-  await new Promise<void>((resolve) => process.stdout.write("", resolve));
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof FrappeRequestError) {
-    console.error(`error: ${err.message}`);
-    if (err.serverMessage) console.error(`       ${err.serverMessage}`);
-  } else {
-    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  process.exit(exitCodeFor(err));
-});
+if (import.meta.main) {
+  main().catch((err: unknown) => {
+    if (err instanceof FrappeRequestError) {
+      console.error(`error: ${err.message}`);
+      if (err.serverMessage) console.error(`       ${err.serverMessage}`);
+    } else {
+      console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    process.exit(exitCodeFor(err));
+  });
+}

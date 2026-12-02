@@ -16,30 +16,27 @@ describe("resolveApp", () => {
 
 describe("AppDef versioning", () => {
   it("every app has currentStable in vX format", () => {
-    for (const [alias, app] of Object.entries(APPS)) {
-      expect(app.currentStable).toMatch(/^v\d+$/, `${alias}.currentStable must be vX format`);
+    for (const [, app] of Object.entries(APPS)) {
+      expect(app.currentStable).toMatch(/^v\d+$/);
     }
   });
 
   it("every app has at least one supported version", () => {
-    for (const [alias, app] of Object.entries(APPS)) {
-      expect(app.supportedVersions.length).toBeGreaterThan(0, `${alias} needs supportedVersions`);
+    for (const [, app] of Object.entries(APPS)) {
+      expect(app.supportedVersions.length).toBeGreaterThan(0);
     }
   });
 
   it("currentStable is always in supportedVersions", () => {
-    for (const [alias, app] of Object.entries(APPS)) {
-      expect(app.supportedVersions).toContain(
-        app.currentStable,
-        `${alias}.currentStable must be in supportedVersions`,
-      );
+    for (const [, app] of Object.entries(APPS)) {
+      expect(app.supportedVersions).toContain(app.currentStable);
     }
   });
 
   it("all version strings are vX format (no minor, no patch)", () => {
-    for (const [alias, app] of Object.entries(APPS)) {
+    for (const [, app] of Object.entries(APPS)) {
       for (const v of app.supportedVersions) {
-        expect(v).toMatch(/^v\d+$/, `${alias} version '${v}' must be vX format, not vX.Y or vX.Y.Z`);
+        expect(v).toMatch(/^v\d+$/);
       }
     }
   });
