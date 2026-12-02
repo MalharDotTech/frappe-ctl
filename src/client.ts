@@ -38,6 +38,8 @@ export class FrappeClient {
   private readonly baseUrl: string;
   private readonly authHeader: string;
 
+  private readonly docTypeMetaCache = new Map<string, Promise<Record<string, unknown>>>();
+
   constructor(config: FrappeClientConfig) {
     // Strip trailing slash — every endpoint we build starts with /
     this.baseUrl = config.url.replace(/\/$/, "");
@@ -203,10 +205,18 @@ export class FrappeClient {
   }
 
   async getDocTypeMeta(doctype: string): Promise<Record<string, unknown>> {
-    return this.callMethod<Record<string, unknown>>("frappe.client.get", {
+    const cached = this.docTypeMetaCache.get(doctype);
+    if (cached) return cached;
+    const req = this.callMethod<Record<string, unknown>>("frappe.client.get", {
       doctype: "DocType",
       name: doctype,
+    }).catch((err) => {
+      // Evict failed requests so subsequent retries can succeed
+      this.docTypeMetaCache.delete(doctype);
+      throw err;
     });
+    this.docTypeMetaCache.set(doctype, req);
+    return req;
   }
 
   async runReport(
@@ -222,7 +232,7 @@ export class FrappeClient {
 
   // Paginate listDocs until exhausted — returns ALL matching docs (names only by default)
   async listAll(doctype: string, filters: FrappeFilter[] = [], fields = ["name"]): Promise<Record<string, unknown>[]> {
-    const PAGE = 100;
+    const PAGE = 500;
     const all: Record<string, unknown>[] = [];
     let start = 0;
     while (true) {

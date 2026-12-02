@@ -631,6 +631,9 @@ async function main(): Promise<void> {
         try { data = JSON.parse(String(raw)) as Record<string, unknown>; }
         catch { die("--data must be valid JSON"); }
       }
+      const concurrency = args.flags["concurrency"]
+        ? parseInt(String(args.flags["concurrency"]), 10)
+        : undefined;
       await cmdBulk(client, {
         subVerb,
         doctype,
@@ -638,6 +641,7 @@ async function main(): Promise<void> {
         data,
         force: args.flags["force"] === true,
         dryRun: args.dryRun,
+        concurrency: Number.isFinite(concurrency) ? concurrency : undefined,
       });
       break;
     }

@@ -9,6 +9,7 @@ interface BulkArgs {
   data: Record<string, unknown>;
   force: boolean;
   dryRun?: boolean;
+  concurrency?: number;
 }
 
 interface BulkResult {
@@ -55,24 +56,33 @@ export async function cmdBulk(client: FrappeClient, args: BulkArgs): Promise<voi
   }
 
   const result: BulkResult = { total: docs.length, success: 0, failed: 0, errors: [] };
+  const concurrency = Math.max(1, args.concurrency ?? 4);
+  let nextIdx = 0;
 
-  for (const d of docs) {
-    const name = String(d["name"]);
-    try {
-      if (args.subVerb === "patch") {
-        await client.updateDoc(args.doctype, name, args.data);
-      } else {
-        await client.deleteDoc(args.doctype, name);
+  async function worker(): Promise<void> {
+    while (nextIdx < docs.length) {
+      const d = docs[nextIdx++]!;
+      const name = String(d["name"]);
+      try {
+        if (args.subVerb === "patch") {
+          await client.updateDoc(args.doctype, name, args.data);
+        } else {
+          await client.deleteDoc(args.doctype, name);
+        }
+        result.success++;
+      } catch (err) {
+        result.failed++;
+        const msg = err instanceof FrappeRequestError
+          ? `HTTP ${err.statusCode}: ${err.serverMessage ?? err.message}`
+          : (err as Error).message;
+        result.errors.push({ name, error: msg });
       }
-      result.success++;
-    } catch (err) {
-      result.failed++;
-      const msg = err instanceof FrappeRequestError
-        ? `HTTP ${err.statusCode}: ${err.serverMessage ?? err.message}`
-        : (err as Error).message;
-      result.errors.push({ name, error: msg });
     }
   }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, docs.length) }, () => worker()),
+  );
 
   process.stdout.write(JSON.stringify(result, null, 2) + "\n");
 }

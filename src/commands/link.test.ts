@@ -3,7 +3,9 @@ import { FrappeClient } from "../client.ts";
 import { cmdLink } from "./link.ts";
 import { captureOutput } from "../__fixtures__/test-helpers.ts";
 
-const client = new FrappeClient({ url: "http://test.localhost", apiKey: "k", apiSecret: "s" });
+function makeClient() {
+  return new FrappeClient({ url: "http://test.localhost", apiKey: "k", apiSecret: "s" });
+}
 
 const soDocResponse = {
   data: { name: "SO-001", doctype: "Sales Order", customer: "Magic Peacock Studio", project: "PROJ-0005", status: "Draft" },
@@ -30,7 +32,7 @@ describe("cmdLink", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify(projectDocResponse), { status: 200 }));
 
     const { restore } = captureOutput();
-    await cmdLink(client, { doctype: "Sales Order", name: "SO-001", fieldname: "project", format: "json" });
+    await cmdLink(makeClient(), { doctype: "Sales Order", name: "SO-001", fieldname: "project", format: "json" });
     restore();
 
     expect(spy.mock.calls).toHaveLength(3);
@@ -43,7 +45,7 @@ describe("cmdLink", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify(projectDocResponse), { status: 200 }));
 
     const { lines, restore } = captureOutput();
-    await cmdLink(client, { doctype: "Sales Order", name: "SO-001", fieldname: "project", format: "json" });
+    await cmdLink(makeClient(), { doctype: "Sales Order", name: "SO-001", fieldname: "project", format: "json" });
     restore();
 
     const doc = JSON.parse(lines[0]!) as Record<string, unknown>;
@@ -57,7 +59,7 @@ describe("cmdLink", () => {
     );
 
     await expect(
-      cmdLink(client, { doctype: "Sales Order", name: "SO-001", fieldname: "project" }),
+      cmdLink(makeClient(), { doctype: "Sales Order", name: "SO-001", fieldname: "project" }),
     ).rejects.toThrow("empty");
   });
 
@@ -69,7 +71,7 @@ describe("cmdLink", () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({ message: soMetaResponse }), { status: 200 }));
 
     await expect(
-      cmdLink(client, { doctype: "Sales Order", name: "SO-001", fieldname: "status" }),
+      cmdLink(makeClient(), { doctype: "Sales Order", name: "SO-001", fieldname: "status" }),
     ).rejects.toThrow("not a Link field");
   });
 });

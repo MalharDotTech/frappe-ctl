@@ -292,3 +292,25 @@ describe("FrappeClient.waitForJob", () => {
     }
   });
 });
+
+describe("FrappeClient.getDocTypeMeta", () => {
+  afterEach(() => spyOn(globalThis, "fetch").mockRestore());
+
+  it("caches metadata per client instance across repeated calls", async () => {
+    const spy = spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ message: { name: "Sales Order", fields: [] } }), { status: 200 }),
+    );
+    const client = makeClient();
+
+    const [first, second] = await Promise.all([
+      client.getDocTypeMeta("Sales Order"),
+      client.getDocTypeMeta("Sales Order"),
+    ]);
+    const third = await client.getDocTypeMeta("Sales Order");
+
+    expect(first["name"]).toBe("Sales Order");
+    expect(second).toBe(first);
+    expect(third).toBe(first);
+    expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
