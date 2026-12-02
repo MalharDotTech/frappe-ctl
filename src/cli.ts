@@ -250,6 +250,39 @@ export function parseArgs(argv: string[]): ParsedArgs {
   return result;
 }
 
+// ── client factory (shared by CLI and MCP) ───────────────────────────────────
+
+async function createClientForProfile(
+  profile: Profile,
+): Promise<{ client: FrappeClient; activeToken: StoredToken | null }> {
+  // Auth resolution — OAuth Bearer takes priority over api_key:secret (ADR-009)
+  let activeToken: StoredToken | null = loadToken(profile.url);
+
+  if (activeToken && isTokenExpired(activeToken) && activeToken.refresh_token && profile.client_id) {
+    try {
+      const refreshed = await refreshAccessToken(profile.url, profile.client_id, activeToken.refresh_token);
+      activeToken = {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: Date.now() + refreshed.expires_in * 1000,
+        client_id: profile.client_id,
+      };
+      saveToken(profile.url, activeToken);
+    } catch (err) {
+      console.error(
+        `Warning: OAuth token refresh failed (${err instanceof Error ? err.message : String(err)}) — run 'frappe-ctl auth login' to re-authenticate.`,
+      );
+      activeToken = null;
+    }
+  }
+
+  const client = activeToken && !isTokenExpired(activeToken)
+    ? new FrappeClient({ url: profile.url, bearerToken: activeToken.access_token })
+    : new FrappeClient({ url: profile.url, apiKey: profile.api_key, apiSecret: profile.api_secret });
+
+  return { client, activeToken };
+}
+
 // ── main ─────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -273,7 +306,7 @@ async function main(): Promise<void> {
     let profile;
     try { profile = getActiveProfile(cfg, parsed.site); }
     catch (e) { die((e as Error).message, exitCodeFor(e)); }
-    const mcpClient = new FrappeClient({ url: profile.url, apiKey: profile.api_key, apiSecret: profile.api_secret });
+    const { client: mcpClient } = await createClientForProfile(profile);
     await runMcpServer(mcpClient, { allowMutations });
     return;
   }
@@ -320,8 +353,13 @@ async function main(): Promise<void> {
         const name = argv[2] ?? die("profile add requires a name");
         const parsed = parseArgs(argv.slice(3));
         const url = String(parsed.flags["url"] ?? die("--url required"));
-        const key = String(parsed.flags["key"] ?? parsed.flags["api-key"] ?? die("--key (or --api-key) required"));
-        const secret = String(parsed.flags["secret"] ?? parsed.flags["api-secret"] ?? die("--secret (or --api-secret) required"));
+        const rawKey = parsed.flags["key"] ?? parsed.flags["api-key"];
+        const rawSecret = parsed.flags["secret"] ?? parsed.flags["api-secret"];
+        if (Boolean(rawKey) !== Boolean(rawSecret)) {
+          die("Provide both --key and --secret for API key auth, or omit both for OAuth (then run 'frappe-ctl auth login').");
+        }
+        const key = rawKey ? String(rawKey) : "";
+        const secret = rawSecret ? String(rawSecret) : "";
         let appVersions: Record<string, string> | undefined;
         if (parsed.appVersions.length) {
           appVersions = {};
@@ -400,27 +438,7 @@ async function main(): Promise<void> {
     die((e as Error).message, exitCodeFor(e));
   }
 
-  // Auth resolution — OAuth Bearer takes priority over api_key:secret (ADR-009)
-  let activeToken: StoredToken | null = loadToken(profile.url);
-
-  if (activeToken && isTokenExpired(activeToken) && activeToken.refresh_token && profile.client_id) {
-    try {
-      const refreshed = await refreshAccessToken(profile.url, profile.client_id, activeToken.refresh_token);
-      activeToken = {
-        access_token: refreshed.access_token,
-        refresh_token: refreshed.refresh_token,
-        expires_at: Date.now() + refreshed.expires_in * 1000,
-        client_id: profile.client_id,
-      };
-      saveToken(profile.url, activeToken);
-    } catch {
-      activeToken = null;
-    }
-  }
-
-  const client = activeToken && !isTokenExpired(activeToken)
-    ? new FrappeClient({ url: profile.url, bearerToken: activeToken.access_token })
-    : new FrappeClient({ url: profile.url, apiKey: profile.api_key, apiSecret: profile.api_secret });
+  const { client, activeToken } = await createClientForProfile(profile);
 
   if (args.flags["debug"] === true) {
     const profileName = args.site ?? cfg.default;

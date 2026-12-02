@@ -209,4 +209,52 @@ describe("handleMcpRequest", () => {
     expect(res?.error).toBeDefined();
     expect(res?.error?.code).toBe(-32601);
   });
+
+  it("frappe_get forwards order_by, offset, and fields to listDocs", async () => {
+    const spy = mockFetch({ data: [{ name: "SO-002", status: "Draft" }] });
+
+    const res = await callMcpTool(
+      client,
+      "frappe_get",
+      {
+        doctype: "Sales Order",
+        limit: 10,
+        offset: 20,
+        order_by: "modified desc",
+        fields: ["name", "status"],
+      },
+      false,
+    );
+
+    expect(res.isError).toBeUndefined();
+    const calledUrl = String(spy.mock.calls[0]?.[0]);
+    expect(calledUrl).toContain("limit_page_length=10");
+    expect(calledUrl).toContain("limit_start=20");
+    expect(calledUrl).toContain("order_by=modified+desc");
+    expect(calledUrl).toContain("fields=%5B%22name%22%2C%22status%22%5D");
+  });
+
+  it("frappe_report executes read-only report tool", async () => {
+    const spy = mockFetch({
+      message: {
+        columns: [{ fieldname: "name", label: "Name", fieldtype: "Data" }],
+        result: [["SO-001"]],
+      },
+    });
+
+    const res = await callMcpTool(
+      client,
+      "frappe_report",
+      { report_name: "Accounts Receivable", filters: { company: "Acme" } },
+      false,
+    );
+
+    expect(res.isError).toBeUndefined();
+    const calledUrl = String(spy.mock.calls[0]?.[0]);
+    expect(calledUrl).toContain("frappe.desk.query_report.run");
+    expect(JSON.parse(res.content[0]!.text)).toEqual({
+      columns: [{ fieldname: "name", label: "Name", fieldtype: "Data" }],
+      result: [["SO-001"]],
+    });
+  });
 });
