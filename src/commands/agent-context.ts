@@ -9,10 +9,10 @@ const SCHEMA_VERSION = "3";
 export const VERBS = [
   {
     name: "get",
-    description: "List docs or fetch one by name",
+    description: "List docs or fetch one by name. Pass --fields to cut payload size dramatically (default fetches all fields).",
     readonly_safe: true,
-    flags: ["--filter field=value (repeatable)", "--fields name,status,...", "--limit n (default 20)", "--sparse", "--strip-meta", "-o json|table|csv"],
-    example: "frappe-ctl next get SalesOrder --filter \"status=Open\" --limit 20",
+    flags: ["--filter field=value (repeatable; supports =,!=,>,<,>=,<=,like,in,is)", "--fields name,status,... (recommended for large lists)", "--limit n (default 20)", "--offset n (pagination)", "--order-by \"modified desc\"", "--sparse", "--strip-meta", "-o json|table|csv"],
+    example: "frappe-ctl next get SalesOrder --filter \"status=Open\" --fields name,customer,grand_total --order-by \"modified desc\" --limit 20",
   },
   {
     name: "count",
@@ -137,8 +137,8 @@ export const VERBS = [
     name: "report",
     description: "Run a saved Frappe Report by exact name.",
     readonly_safe: true,
-    flags: ["--filter '{\"company\":\"Acme\"}' (JSON object)", "--sparse (keyed objects, nulls stripped)", "-o json|table|csv"],
-    example: "frappe-ctl next report \"Accounts Receivable\" --filter '{\"company\":\"My Co\"}'",
+    flags: ["--filter '{\"company\":\"Acme\"}' or --filter company=Acme (repeatable)", "--sparse (keyed objects, nulls and empty rows stripped)", "-o json|table|csv"],
+    example: "frappe-ctl next report \"Accounts Receivable\" --filter '{\"company\":\"My Co\"}' --sparse",
   },
   {
     name: "resources",
