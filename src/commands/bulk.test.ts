@@ -151,4 +151,47 @@ describe("cmdBulk", () => {
     expect(result.failed).toBe(0);
     expect(Array.isArray(result.errors)).toBe(true);
   });
+
+  it("bounds in-flight concurrency and collects partial errors", async () => {
+    const docs = Array.from({ length: 8 }, (_, i) => ({ name: `SO-${i + 1}` }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    const mockClient = {
+      listAll: async () => docs,
+      updateDoc: async (_dt: string, name: string) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 10));
+        inFlight--;
+        if (name === "SO-3" || name === "SO-7") {
+          throw new Error(`failed ${name}`);
+        }
+        return { name };
+      },
+    } as unknown as FrappeClient;
+
+    const { lines, restore } = captureOutput();
+    await cmdBulk(mockClient, {
+      subVerb: "patch",
+      doctype: "Sales Order",
+      filters: [["status", "=", "Draft"]],
+      data: { status: "On Hold" },
+      force: false,
+    });
+    restore();
+
+    const result = JSON.parse(lines[lines.length - 1]!) as {
+      total: number;
+      success: number;
+      failed: number;
+      errors: { name: string; error: string }[];
+    };
+    expect(maxInFlight).toBeLessThanOrEqual(4);
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(result.total).toBe(8);
+    expect(result.success).toBe(6);
+    expect(result.failed).toBe(2);
+    expect(result.errors.map((e) => e.name).sort()).toEqual(["SO-3", "SO-7"]);
+  });
 });

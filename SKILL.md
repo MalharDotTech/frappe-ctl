@@ -55,6 +55,7 @@ frappe-ctl next agent-context \
 
 | Flag | Effect | Reduction |
 |------|--------|-----------|
+| `--fields` | Select specific fields on `get` lists (default remains `["*"]`) | drops unused columns before transfer |
 | `--sparse` | Strip null/empty/zero fields | ~55% on lists |
 | `--strip-meta` | Remove system fields (owner, creation, utm_*) | ~20 fields/doc |
 | `describe --compact` | fieldname/type/label only | 94% |
@@ -62,7 +63,7 @@ frappe-ctl next agent-context \
 | `describe --names-only` | Field list only | 99% |
 | `describe --relationships` | Link/Table fields only | 5.4KB |
 
-Always use `--sparse` when fetching for context, not display.
+Always use `--fields` (when columns are known) and `--sparse` when fetching for context, not display.
 
 ---
 
@@ -125,9 +126,14 @@ You already get JSON by default — no `--output json` needed. Running as an age
 ## Common Patterns
 
 ```bash
-# Find then fetch
+# Find then fetch (paginate/sort/select fields)
 frappe-ctl next search Project "V Builders" --sparse
 frappe-ctl next count "Sales Order" --filter "project=PROJ-0005"
+frappe-ctl next get "Sales Order" --fields name,customer,status --order-by "creation desc" --limit 20 --offset 20
+
+# Reports (JSON or key=value filters; override 30s default timeout for heavy reports)
+frappe-ctl next report "Accounts Receivable" --filter '{"company":"Acme"}'
+FRAPPE_CTL_TIMEOUT_MS=60000 frappe-ctl next report "Accounts Receivable" --filter "company=Acme" --sparse
 
 # Follow foreign key (1 call not 2)
 frappe-ctl next link "Sales Order" SAL-ORD-001 project --sparse

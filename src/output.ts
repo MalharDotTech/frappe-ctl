@@ -131,16 +131,17 @@ function printTable(docs: Record<string, unknown>[]): void {
   }
 }
 
+export function csvEscape(v: unknown): string {
+  const s = typeof v === "object" && v !== null ? JSON.stringify(v) : String(v ?? "");
+  return s.includes(",") || s.includes('"') || s.includes("\n")
+    ? `"${s.replace(/"/g, '""')}"`
+    : s;
+}
+
 function printCsv(docs: Record<string, unknown>[]): void {
   const keys = Object.keys(docs[0]!);
-  const escape = (v: unknown) => {
-    const s = typeof v === "object" ? JSON.stringify(v) : String(v ?? "");
-    return s.includes(",") || s.includes('"') || s.includes("\n")
-      ? `"${s.replace(/"/g, '""')}"`
-      : s;
-  };
-  console.log(keys.join(","));
+  console.log(keys.map(csvEscape).join(","));
   for (const doc of docs) {
-    console.log(keys.map((k) => escape(doc[k])).join(","));
+    console.log(keys.map((k) => csvEscape(doc[k])).join(","));
   }
 }

@@ -51,9 +51,28 @@ const READ_ONLY_TOOLS: McpTool[] = [
           items: { type: "array" },
         },
         limit: { type: "number", description: "Max docs to return (default 20)" },
+        offset: { type: "number", description: "Number of docs to skip for pagination (limit_start)" },
+        order_by: { type: "string", description: "Sort order (e.g. 'modified desc')" },
+        fields: {
+          type: "array",
+          description: "List of fieldnames to return when listing docs",
+          items: { type: "string" },
+        },
         sparse: { type: "boolean", description: "Strip null/empty/zero fields" },
       },
       required: ["doctype"],
+    },
+  },
+  {
+    name: "frappe_report",
+    description: "Run a Frappe Query Report or Script Report and return columns and rows.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        report_name: { type: "string", description: "Exact Frappe Report name (e.g. 'Accounts Receivable')" },
+        filters: { type: "object", description: "Optional report filters object" },
+      },
+      required: ["report_name"],
     },
   },
   {
@@ -192,16 +211,28 @@ export async function callMcpTool(
         const name = input["name"] ? String(input["name"]) : undefined;
         const sparse = input["sparse"] === true;
         const limit = typeof input["limit"] === "number" ? input["limit"] : 20;
+        const limitStart = typeof input["offset"] === "number" ? input["offset"] : undefined;
+        const orderBy = typeof input["order_by"] === "string" ? input["order_by"] : undefined;
+        const fields = Array.isArray(input["fields"]) ? input["fields"].map(String) : undefined;
         const filters = Array.isArray(input["filters"]) ? input["filters"] as [string, string, string][] : undefined;
 
         if (name) {
           const doc = await client.getDoc(doctype, name) as Record<string, unknown>;
           return text(JSON.stringify(sparseObj(doc, sparse), null, 2));
         } else {
-          const docs = await client.listDocs(doctype, { filters, limit }) as Record<string, unknown>[];
+          const docs = await client.listDocs(doctype, { filters, limit, limitStart, orderBy, fields }) as Record<string, unknown>[];
           const result = sparse ? docs.map((d) => sparseObj(d, true)) : docs;
           return text(JSON.stringify(result, null, 2));
         }
+      }
+
+      case "frappe_report": {
+        const reportName = String(input["report_name"]);
+        const filters = (input["filters"] && typeof input["filters"] === "object" && !Array.isArray(input["filters"]))
+          ? input["filters"] as Record<string, unknown>
+          : {};
+        const report = await client.runReport(reportName, filters);
+        return text(JSON.stringify(report, null, 2));
       }
 
       case "frappe_count": {
@@ -339,7 +370,7 @@ export async function handleMcpRequest(
       const name = String(params["name"] ?? "");
       const args = (params["arguments"] ?? {}) as Record<string, unknown>;
       const toolResult = await callMcpTool(client, name, args, allowMutations);
-      return { jsonrpc: "2.0", id, result: toolResult };
+      return { jsonrpc: "2.0", id, result: toolResult as unknown as Record<string, unknown> };
     }
 
     default:

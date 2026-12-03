@@ -79,8 +79,8 @@ describe("cmdResources", () => {
   });
 
   it("every app in registry has at least one module — resources would be empty otherwise", () => {
-    for (const [alias, app] of Object.entries(APPS)) {
-      expect(app.modules.length).toBeGreaterThan(0, `${alias} needs at least one module`);
+    for (const [, app] of Object.entries(APPS)) {
+      expect(app.modules.length).toBeGreaterThan(0);
     }
   });
 });

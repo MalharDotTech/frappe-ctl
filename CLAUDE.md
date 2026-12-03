@@ -95,6 +95,12 @@ Pass `{ intervalMs: 0 }` to skip sleep. Use `mockResolvedValue` (not `Once`) for
 ### MCP tool scope bounded
 5 read-only + 3 mutation tools. Names `frappe_*` snake_case. `frappe_validate` logic inlined in `mcp-server.ts` — not shared with `validate.ts`. Never expose `frappe_call` — typed tools only.
 
+### HTTP timeout and GET-only retry (ADR-029)
+Every `fetch()` in `src/client.ts` applies a 30s `AbortSignal.timeout` (overridable via `FRAPPE_CTL_TIMEOUT_MS`). Only `GET` requests retry up to 2 times on 429/502/503/504 or network errors (500ms/1500ms backoff, honoring `Retry-After`). `POST`/`PUT`/`DELETE` (including `callMethod`) are never retried to prevent duplicate mutations.
+
+### Strict unknown/wrong-verb flag rejection (ADR-030)
+`src/cli.ts` validates parsed flags against a per-verb flag registry and explicit `BOOLEAN_FLAGS` set; unknown or wrong-verb flags exit 1 immediately instead of being silently ignored. Register every new flag in both places when adding CLI options.
+
 ---
 
 ## File Layout
@@ -270,7 +276,7 @@ This file is dev context only.
 | Method | Transport | Notes |
 |--------|-----------|-------|
 | `getDoc(doctype, name)` | GET `/api/resource/{doctype}/{name}` | Returns `res.data` |
-| `listDocs(doctype, opts)` | GET `/api/resource/{doctype}` | Always `fields=["*"]` |
+| `listDocs(doctype, opts)` | GET `/api/resource/{doctype}` | Default `fields=["*"]` (overridable via `--fields`); supports `--offset`, `--order-by` |
 | `countDocs(doctype, filters?)` | POST `frappe.client.get_count` | Returns number |
 | `searchDocs(doctype, query, field, opts?)` | GET via `listDocs` | `[field, "like", "%q%"]` |
 | `createDoc(doctype, data)` | POST `/api/resource/{doctype}` | Returns `res.data` |
@@ -281,7 +287,7 @@ This file is dev context only.
 | `submitDoc(doctype, name)` | POST `frappe.client.submit` | Returns `res.message` |
 | `cancelDoc(doctype, name)` | POST `frappe.client.cancel` | Returns `res.message` |
 | `getDocTypeMeta(doctype)` | POST `frappe.client.get` | Returns `res.message` |
-| `runReport(name, filters?)` | POST `frappe.desk.query_report.run` | Returns `ReportResult` |
+| `runReport(name, filters?)` | POST `frappe.desk.query_report.run` | Returns `ReportResult`; `report --filter` accepts JSON or repeatable `key=value` |
 | `listDocTypes(modules?)` | POST `frappe.client.get_list` | POST — URL length limit |
 | `listAll(doctype, filters?, fields?)` | GET loop via `listDocs` | 100/page until page < 100 |
 | `uploadFile(...)` | POST `upload_file` multipart | Returns `res.message` |
@@ -302,7 +308,7 @@ This file is dev context only.
 
 | Quirk | Detail |
 |-------|--------|
-| `fields` default | Returns only `name` unless requested. `listDocs` always sends `fields=["*"]`. |
+| `fields` default | Returns only `name` unless requested. `listDocs` defaults to `fields=["*"]`; pass `--fields` to narrow payload. |
 | `in` filter | Comma-string not array — `417` otherwise. |
 | `is_single` blocked | Not in `frappe.client.get_list` allowlist. |
 | Report caching | Pass `ignore_prepared_report: 1` or get stale data. |

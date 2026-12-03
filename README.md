@@ -137,13 +137,14 @@ Built for agent pipelines where every byte costs tokens:
 
 | Flag | Effect | Measured reduction |
 |------|--------|-------------------|
+| `--fields` | Select specific fields on `get` lists (default remains `["*"]`) | drops unused columns before transfer |
 | `--sparse` | Strip null, empty, and zero-valued non-semantic fields | ~55% on list queries |
 | `--strip-meta` | Remove Frappe system fields (`owner`, `creation`, `utm_*`, etc.) | ~20 fields per doc |
 
-Both flags work on `get`, `search`, `create`, `patch`, `apply`, `link`. Combine them:
+`--sparse` and `--strip-meta` work on `get`, `search`, `create`, `patch`, `apply`, `link`. Combine them:
 
 ```bash
-frappe-ctl next get SalesOrder --sparse --strip-meta
+frappe-ctl next get SalesOrder --fields name,customer,status,grand_total --sparse --strip-meta
 ```
 
 `describe` flags for schema context reduction:
@@ -162,7 +163,8 @@ frappe-ctl next get SalesOrder --sparse --strip-meta
 ```bash
 # List + fetch
 frappe-ctl next get Customer
-frappe-ctl next get SalesOrder --filter "status=Open" --limit 50
+frappe-ctl next get SalesOrder --filter "status=Open" --limit 50 --offset 50
+frappe-ctl next get SalesOrder --order-by "creation desc" --fields name,customer,status,grand_total
 frappe-ctl next get SalesOrder --filter "status!=Cancelled" --filter "company=Acme"
 frappe-ctl next get SalesOrder SO-2024-0001
 frappe-ctl next get SalesOrder --sparse                          # strip nulls — 55% fewer tokens
@@ -219,6 +221,7 @@ frappe-ctl next print "Sales Invoice" SINV-001 --format "GST Tax Invoice" --outp
 # Methods + reports
 frappe-ctl frappe call frappe.client.get_count --data '{"doctype":"User"}'
 frappe-ctl next report "Accounts Receivable" --filter '{"company":"Acme"}'
+frappe-ctl next report "Accounts Receivable" --filter "company=Acme" --filter "ageing_based_on=Posting Date"
 frappe-ctl next report "Project Billing Summary" --sparse       # keyed objects, nulls stripped
 
 # Bulk ops (paginated — works across thousands of docs)
@@ -245,10 +248,11 @@ frappe-ctl next resources --compact                              # name list onl
 frappe-ctl next resources --compact --submittable               # submittable DocTypes only
 frappe-ctl hr resources -o table
 
-# Agent context
+# Agent context & runtime env
 frappe-ctl agent-context                                        # static CLI schema
 frappe-ctl next agent-context --doctypes "Project,Sales Order,Purchase Order" --compact --include-counts
 FRAPPE_CTL_READONLY=1 frappe-ctl next get Customer             # safe read-only mode
+FRAPPE_CTL_TIMEOUT_MS=60000 frappe-ctl next report "General Ledger"  # override 30s default HTTP timeout
 
 # Output formats
 frappe-ctl next get Customer -o json   # default when piped
@@ -346,7 +350,7 @@ grep -rl "tags:.*auth" docs/adr/
 grep -rl "frappe-quirk" docs/adr/
 ```
 
-Current decisions: [001 auth header](docs/adr/20260610-001-auth-header-format.md) · [002 kubectl grammar](docs/adr/20260610-002-kubectl-grammar.md) · [003 zero deps](docs/adr/20260610-003-zero-dependencies.md) · [004 config functions](docs/adr/20260610-004-config-functions-not-constants.md) · [005 listDocTypes POST](docs/adr/20260610-005-listdoctypes-post-not-get.md) · [006 in filter](docs/adr/20260610-006-in-filter-comma-string.md) · [007 delete --force](docs/adr/20260610-007-delete-requires-force.md) · [008 TTY output](docs/adr/20260610-008-tty-output-detection.md) · [009 OAuth PKCE](docs/adr/20260610-009-oauth-pkce-explicit-client-id.md) · [010 bench out of scope](docs/adr/20260610-010-bench-out-of-scope.md) · [011 fixed OAuth port](docs/adr/20260610-011-fixed-oauth-redirect-port.md) · [012 arrayBuffer not text](docs/adr/20260610-012-arraybuffer-not-text.md) · [013 stdout drain](docs/adr/20260610-013-stdout-drain-before-exit.md) · [014 sparse/strip-meta](docs/adr/20260610-014-sparse-and-strip-meta-output-filters.md) · [015 new read verbs](docs/adr/20260610-015-count-search-link-validate-diff-verbs.md) · [016 MCP stdio](docs/adr/20260611-016-mcp-stdio-adapter.md) · [017 validate --output json](docs/adr/20260611-017-validate-output-json.md) · [018 --enable-verbs](docs/adr/20260611-018-enable-verbs-allowlist.md) · [019 --wait async jobs](docs/adr/20260611-019-wait-on-async-jobs.md) · [020 credential leak boundary](docs/adr/20260703-020-credential-leak-boundary.md) · [021 skills install verb](docs/adr/20260703-021-skills-install-verb.md) · [022 exit code 4 auth required](docs/adr/20260703-022-exit-code-4-auth-required.md) · [023 agent env-var detection](docs/adr/20260703-023-agent-env-var-detection.md) · [024 --debug flag](docs/adr/20260703-024-debug-flag.md) · [025 skill file freshness check](docs/adr/20260703-025-skill-file-freshness-check.md) · [026 bin wrapper symlink resolution](docs/adr/20260703-026-bin-wrapper-symlink-resolution.md) · [027 skills.sh discovery](docs/adr/20260704-027-skills-sh-discovery.md) · [028 skill install nested directory](docs/adr/20260704-028-skill-install-nested-directory.md)
+Current decisions: [001 auth header](docs/adr/20260610-001-auth-header-format.md) · [002 kubectl grammar](docs/adr/20260610-002-kubectl-grammar.md) · [003 zero deps](docs/adr/20260610-003-zero-dependencies.md) · [004 config functions](docs/adr/20260610-004-config-functions-not-constants.md) · [005 listDocTypes POST](docs/adr/20260610-005-listdoctypes-post-not-get.md) · [006 in filter](docs/adr/20260610-006-in-filter-comma-string.md) · [007 delete --force](docs/adr/20260610-007-delete-requires-force.md) · [008 TTY output](docs/adr/20260610-008-tty-output-detection.md) · [009 OAuth PKCE](docs/adr/20260610-009-oauth-pkce-explicit-client-id.md) · [010 bench out of scope](docs/adr/20260610-010-bench-out-of-scope.md) · [011 fixed OAuth port](docs/adr/20260610-011-fixed-oauth-redirect-port.md) · [012 arrayBuffer not text](docs/adr/20260610-012-arraybuffer-not-text.md) · [013 stdout drain](docs/adr/20260610-013-stdout-drain-before-exit.md) · [014 sparse/strip-meta](docs/adr/20260610-014-sparse-and-strip-meta-output-filters.md) · [015 new read verbs](docs/adr/20260610-015-count-search-link-validate-diff-verbs.md) · [016 MCP stdio](docs/adr/20260611-016-mcp-stdio-adapter.md) · [017 validate --output json](docs/adr/20260611-017-validate-output-json.md) · [018 --enable-verbs](docs/adr/20260611-018-enable-verbs-allowlist.md) · [019 --wait async jobs](docs/adr/20260611-019-wait-on-async-jobs.md) · [020 credential leak boundary](docs/adr/20260703-020-credential-leak-boundary.md) · [021 skills install verb](docs/adr/20260703-021-skills-install-verb.md) · [022 exit code 4 auth required](docs/adr/20260703-022-exit-code-4-auth-required.md) · [023 agent env-var detection](docs/adr/20260703-023-agent-env-var-detection.md) · [024 --debug flag](docs/adr/20260703-024-debug-flag.md) · [025 skill file freshness check](docs/adr/20260703-025-skill-file-freshness-check.md) · [026 bin wrapper symlink resolution](docs/adr/20260703-026-bin-wrapper-symlink-resolution.md) · [027 skills.sh discovery](docs/adr/20260704-027-skills-sh-discovery.md) · [028 skill install nested directory](docs/adr/20260704-028-skill-install-nested-directory.md) · [029 HTTP timeout & GET retry](docs/adr/20261202-029-http-timeout-and-get-only-retry.md) · [030 strict flag rejection](docs/adr/20261202-030-strict-unknown-flag-rejection.md)
 
 ---
 

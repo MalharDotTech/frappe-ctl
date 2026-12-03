@@ -9,7 +9,7 @@ import { cmdDescribe } from "./commands/describe.ts";
 import { cmdCreate, cmdPatch, cmdDelete } from "./commands/write.ts";
 import { cmdSubmit, cmdCancel } from "./commands/lifecycle.ts";
 import { cmdCall } from "./commands/call.ts";
-import { cmdReport } from "./commands/report.ts";
+import { cmdReport, parseReportFilters } from "./commands/report.ts";
 import { cmdResources } from "./commands/resources.ts";
 import { cmdAgentContext } from "./commands/agent-context.ts";
 import { cmdApply } from "./commands/apply.ts";
@@ -108,9 +108,11 @@ VERBS
 
 FLAGS
   --site <profile>              Override active profile
-  --filter "field=value"        Filter (repeatable, get/count/search/bulk)
-  --fields name,status,...      Fields to return (default: all)
+  --filter "field=value"        Filter (repeatable, get/count/search/bulk/report)
+  --fields name,status,...      Fields to return (default: all; specify fields to cut payload size)
   --limit <n>                   Max results (default: 20)
+  --offset <n>                  Skip first <n> results for pagination (get)
+  --order-by "field desc"       Sort order, e.g. "modified desc" (get)
   --data '{"field":"value"}'    JSON payload (create/patch/validate/diff)
   --force                       Skip confirmation (delete)
   --dry-run                     Show what would happen, no writes
@@ -123,12 +125,13 @@ FLAGS
 
 ENV
   FRAPPE_CTL_READONLY=1         Block all mutations (safe for read-only agents)
+  FRAPPE_CTL_TIMEOUT_MS=30000   Per-request HTTP timeout in ms (default: 30000)
   FRAPPE_CTL_CONFIG_DIR         Override config directory (default: ~/.config/frappe-ctl)
   FRAPPE_CTL_NO_KEYCHAIN=1      Skip OS keychain, use file-only token storage (CI / sandboxed envs)
 
 EXAMPLES
-  frappe-ctl next get Customer --sparse
-  frappe-ctl next get SalesOrder --filter "status=Open" --limit 50
+  frappe-ctl next get Customer --fields name,customer_name,territory --limit 50
+  frappe-ctl next get SalesOrder --filter "status=Open" --order-by "modified desc" --limit 50
   frappe-ctl next count "Sales Order" --filter "status=Open"
   frappe-ctl next search Project "V Builders"
   frappe-ctl next describe SalesOrder --required
@@ -171,9 +174,45 @@ SKILLS (INSTALL AGENT CONTEXT)
 `);
 }
 
-// ── arg parser (no external deps) ────────────────────────────────────────────
+// ── arg parser & strict flag registry (no external deps, ADR-030) ───────────
 
-interface ParsedArgs {
+// Boolean flags never consume the next argv token (prevents `--sparse SalesOrder` from eating the DocType)
+const BOOLEAN_FLAGS = new Set([
+  "dry-run", "sparse", "strip-meta", "force", "wait", "debug",
+  "required", "compact", "names-only", "relationships", "submittable",
+  "no-default-exclude", "private", "no-letterhead", "include-counts",
+  "allow-mutations", "all", "detected-only", "global", "help", "version",
+]);
+
+const GLOBAL_VERB_FLAGS = ["enable-verbs", "debug"];
+const FILTER_VERBS = new Set(["get", "count", "search", "bulk", "report"]);
+
+export const VERB_FLAGS: Record<string, string[]> = {
+  get: ["fields", "limit", "offset", "order-by", "output", "sparse", "strip-meta"],
+  count: [],
+  search: ["field", "fields", "limit", "output", "sparse", "strip-meta"],
+  describe: ["output", "required", "compact", "names-only", "relationships"],
+  link: ["output", "sparse", "strip-meta"],
+  validate: ["data", "output"],
+  diff: ["data"],
+  create: ["data", "output", "sparse", "strip-meta"],
+  patch: ["data", "output", "sparse", "strip-meta"],
+  delete: ["force"],
+  submit: [],
+  cancel: [],
+  call: ["data", "output", "wait"],
+  report: ["filters", "output", "sparse"],
+  resources: ["output", "compact", "submittable"],
+  apply: ["file", "output", "sparse", "strip-meta"],
+  logs: ["limit", "method", "exclude-method", "no-default-exclude", "since", "compact", "output"],
+  bulk: ["data", "force"],
+  workflow: ["action"],
+  attach: ["file", "private"],
+  print: ["format", "output", "no-letterhead"],
+  "agent-context": ["doctypes", "include-counts", "compact"],
+};
+
+export interface ParsedArgs {
   site?: string;
   app?: string;
   verb?: string;
@@ -185,7 +224,51 @@ interface ParsedArgs {
   dryRun: boolean;
 }
 
-function parseArgs(argv: string[]): ParsedArgs {
+export function validateAllowedFlags(
+  context: string,
+  flags: Record<string, string | true>,
+  allowed: string[],
+): void {
+  const allowedSet = new Set(allowed);
+  for (const key of Object.keys(flags)) {
+    if (!allowedSet.has(key)) {
+      throw new Error(`Unknown flag '--${key}' for '${context}'. Run 'frappe-ctl --help' for valid flags.`);
+    }
+  }
+}
+
+export function validateVerbFlags(verb: string, args: ParsedArgs): void {
+  const verbAllowed = VERB_FLAGS[verb];
+  if (!verbAllowed) return; // unknown verb is handled by switch default
+  validateAllowedFlags(verb, args.flags, [...verbAllowed, ...GLOBAL_VERB_FLAGS]);
+  if (args.filters.length > 0 && !FILTER_VERBS.has(verb)) {
+    throw new Error(`Flag '--filter' is not supported for '${verb}'.`);
+  }
+}
+
+export function parsePositiveInt(raw: string | true, flagName: string): number {
+  if (raw === true || !/^\d+$/.test(raw.trim())) {
+    throw new Error(`${flagName} must be a positive integer, got '${String(raw)}'`);
+  }
+  const n = Number(raw.trim());
+  if (!Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`${flagName} must be a positive integer, got '${raw}'`);
+  }
+  return n;
+}
+
+export function parseNonNegativeInt(raw: string | true, flagName: string): number {
+  if (raw === true || !/^\d+$/.test(raw.trim())) {
+    throw new Error(`${flagName} must be a non-negative integer, got '${String(raw)}'`);
+  }
+  const n = Number(raw.trim());
+  if (!Number.isSafeInteger(n) || n < 0) {
+    throw new Error(`${flagName} must be a non-negative integer, got '${raw}'`);
+  }
+  return n;
+}
+
+export function parseArgs(argv: string[]): ParsedArgs {
   const result: ParsedArgs = { positional: [], flags: {}, filters: [], appVersions: [], agents: [], dryRun: false };
   let i = 0;
 
@@ -193,31 +276,51 @@ function parseArgs(argv: string[]): ParsedArgs {
     const arg = argv[i]!;
 
     if (arg === "--site" || arg === "-s") {
-      result.site = argv[++i] ?? die("--site requires a value");
+      const val = argv[++i];
+      if (!val) throw new Error("--site requires a value");
+      result.site = val;
     } else if (arg === "--file") {
-      result.flags["file"] = argv[++i] ?? die("--file requires a value");
+      const val = argv[++i];
+      if (!val) throw new Error("--file requires a value");
+      result.flags["file"] = val;
     } else if (arg === "--filter" || arg === "-f") {
-      result.filters.push(argv[++i] ?? die("--filter requires a value"));
+      const val = argv[++i];
+      if (!val) throw new Error("--filter requires a value");
+      result.filters.push(val);
     } else if (arg === "--dry-run") {
       result.dryRun = true;
     } else if (arg === "--app-version") {
-      result.appVersions.push(argv[++i] ?? die("--app-version requires a value"));
+      const val = argv[++i];
+      if (!val) throw new Error("--app-version requires a value");
+      result.appVersions.push(val);
     } else if (arg === "--agent") {
-      result.agents.push(argv[++i] ?? die("--agent requires a value"));
+      const val = argv[++i];
+      if (!val) throw new Error("--agent requires a value");
+      result.agents.push(val);
     } else if (arg === "--fields") {
-      result.flags["fields"] = argv[++i] ?? die("--fields requires a value");
+      const val = argv[++i];
+      if (!val) throw new Error("--fields requires a value");
+      result.flags["fields"] = val;
     } else if (arg === "--limit" || arg === "-l") {
-      result.flags["limit"] = argv[++i] ?? die("--limit requires a value");
+      const val = argv[++i];
+      if (!val) throw new Error("--limit requires a value");
+      result.flags["limit"] = val;
     } else if (arg === "--output" || arg === "-o") {
-      result.flags["output"] = argv[++i] ?? die("--output requires a value");
+      const val = argv[++i];
+      if (!val) throw new Error("--output requires a value");
+      result.flags["output"] = val;
     } else if (arg.startsWith("--")) {
       const key = arg.slice(2);
-      const next = argv[i + 1];
-      if (next && !next.startsWith("-")) {
-        result.flags[key] = next;
-        i++;
-      } else {
+      if (BOOLEAN_FLAGS.has(key)) {
         result.flags[key] = true;
+      } else {
+        const next = argv[i + 1];
+        if (next && !next.startsWith("-")) {
+          result.flags[key] = next;
+          i++;
+        } else {
+          result.flags[key] = true;
+        }
       }
     } else {
       result.positional.push(arg);
@@ -232,12 +335,55 @@ function parseArgs(argv: string[]): ParsedArgs {
     ...string[],
   ];
 
+  // Real Frappe DocTypes whose canonical names are PascalCase without spaces
+  const PASCAL_CASE_DOCTYPES = new Set([
+    "DocType",
+    "ToDo",
+    "WebPage",
+    "DocField",
+    "DocPerm",
+    "DocShare",
+  ]);
+
   // Normalize PascalCase DocType → "Title Case" (SalesOrder → Sales Order)
-  if (result.positional[0]) {
+  if (result.positional[0] && !PASCAL_CASE_DOCTYPES.has(result.positional[0])) {
     result.positional[0] = result.positional[0].replace(/([a-z])([A-Z])/g, "$1 $2");
   }
 
   return result;
+}
+
+// ── client factory (shared by CLI and MCP) ───────────────────────────────────
+
+async function createClientForProfile(
+  profile: Profile,
+): Promise<{ client: FrappeClient; activeToken: StoredToken | null }> {
+  // Auth resolution — OAuth Bearer takes priority over api_key:secret (ADR-009)
+  let activeToken: StoredToken | null = loadToken(profile.url);
+
+  if (activeToken && isTokenExpired(activeToken) && activeToken.refresh_token && profile.client_id) {
+    try {
+      const refreshed = await refreshAccessToken(profile.url, profile.client_id, activeToken.refresh_token);
+      activeToken = {
+        access_token: refreshed.access_token,
+        refresh_token: refreshed.refresh_token,
+        expires_at: Date.now() + refreshed.expires_in * 1000,
+        client_id: profile.client_id,
+      };
+      saveToken(profile.url, activeToken);
+    } catch (err) {
+      console.error(
+        `Warning: OAuth token refresh failed (${err instanceof Error ? err.message : String(err)}) — run 'frappe-ctl auth login' to re-authenticate.`,
+      );
+      activeToken = null;
+    }
+  }
+
+  const client = activeToken && !isTokenExpired(activeToken)
+    ? new FrappeClient({ url: profile.url, bearerToken: activeToken.access_token })
+    : new FrappeClient({ url: profile.url, apiKey: profile.api_key, apiSecret: profile.api_secret });
+
+  return { client, activeToken };
 }
 
 // ── main ─────────────────────────────────────────────────────────────────────
@@ -258,12 +404,13 @@ async function main(): Promise<void> {
   // mcp — start stdio MCP server using active profile
   if (argv[0] === "mcp") {
     const parsed = parseArgs(argv.slice(1));
+    validateAllowedFlags("mcp", parsed.flags, ["allow-mutations"]);
     const allowMutations = parsed.flags["allow-mutations"] === true;
     const cfg = loadConfig();
     let profile;
     try { profile = getActiveProfile(cfg, parsed.site); }
     catch (e) { die((e as Error).message, exitCodeFor(e)); }
-    const mcpClient = new FrappeClient({ url: profile.url, apiKey: profile.api_key, apiSecret: profile.api_secret });
+    const { client: mcpClient } = await createClientForProfile(profile);
     await runMcpServer(mcpClient, { allowMutations });
     return;
   }
@@ -271,6 +418,7 @@ async function main(): Promise<void> {
   // agent-context — no app/site context needed for the static CLI schema dump
   if (argv[0] === "agent-context") {
     const parsed = parseArgs(argv.slice(1));
+    validateAllowedFlags("agent-context", parsed.flags, ["doctypes", "compact", "include-counts"]);
     if (parsed.flags["include-counts"]) {
       die("--include-counts requires an app prefix to resolve a profile.\nUse: frappe-ctl next agent-context --doctypes \"...\" --include-counts");
     }
@@ -285,15 +433,18 @@ async function main(): Promise<void> {
     const parsed = parseArgs(argv.slice(2));
     switch (sub) {
       case "login": {
+        validateAllowedFlags("auth login", parsed.flags, ["client-id", "port"]);
         const clientId = parsed.flags["client-id"] ? String(parsed.flags["client-id"]) : undefined;
-        const port = parsed.flags["port"] ? parseInt(String(parsed.flags["port"]), 10) : undefined;
+        const port = parsed.flags["port"] ? parsePositiveInt(parsed.flags["port"], "--port") : undefined;
         await cmdAuthLogin({ site: parsed.site, clientId, port });
         break;
       }
       case "logout":
+        validateAllowedFlags("auth logout", parsed.flags, []);
         await cmdAuthLogout({ site: parsed.site });
         break;
       case "status":
+        validateAllowedFlags("auth status", parsed.flags, []);
         cmdAuthStatus({ site: parsed.site });
         break;
       default:
@@ -309,9 +460,15 @@ async function main(): Promise<void> {
       case "add": {
         const name = argv[2] ?? die("profile add requires a name");
         const parsed = parseArgs(argv.slice(3));
+        validateAllowedFlags("profile add", parsed.flags, ["url", "key", "api-key", "secret", "api-secret"]);
         const url = String(parsed.flags["url"] ?? die("--url required"));
-        const key = String(parsed.flags["key"] ?? parsed.flags["api-key"] ?? die("--key (or --api-key) required"));
-        const secret = String(parsed.flags["secret"] ?? parsed.flags["api-secret"] ?? die("--secret (or --api-secret) required"));
+        const rawKey = parsed.flags["key"] ?? parsed.flags["api-key"];
+        const rawSecret = parsed.flags["secret"] ?? parsed.flags["api-secret"];
+        if (Boolean(rawKey) !== Boolean(rawSecret)) {
+          die("Provide both --key and --secret for API key auth, or omit both for OAuth (then run 'frappe-ctl auth login').");
+        }
+        const key = rawKey ? String(rawKey) : "";
+        const secret = rawSecret ? String(rawSecret) : "";
         let appVersions: Record<string, string> | undefined;
         if (parsed.appVersions.length) {
           appVersions = {};
@@ -350,6 +507,7 @@ async function main(): Promise<void> {
     const parsed = parseArgs(argv.slice(2));
     switch (sub) {
       case "install":
+        validateAllowedFlags("skills install", parsed.flags, ["all", "detected-only", "global"]);
         cmdSkillsInstall({
           agents: parsed.agents.length ? parsed.agents : undefined,
           all: parsed.flags["all"] === true,
@@ -381,6 +539,9 @@ async function main(): Promise<void> {
     die(`Verb required. Example: frappe-ctl ${args.app} get <DocType>`);
   }
 
+  // Fail fast on unknown flags before reading config or hitting the network (ADR-030)
+  validateVerbFlags(args.verb, args);
+
   // Build client from active profile
   const cfg = loadConfig();
   let profile;
@@ -390,27 +551,7 @@ async function main(): Promise<void> {
     die((e as Error).message, exitCodeFor(e));
   }
 
-  // Auth resolution — OAuth Bearer takes priority over api_key:secret (ADR-009)
-  let activeToken: StoredToken | null = loadToken(profile.url);
-
-  if (activeToken && isTokenExpired(activeToken) && activeToken.refresh_token && profile.client_id) {
-    try {
-      const refreshed = await refreshAccessToken(profile.url, profile.client_id, activeToken.refresh_token);
-      activeToken = {
-        access_token: refreshed.access_token,
-        refresh_token: refreshed.refresh_token,
-        expires_at: Date.now() + refreshed.expires_in * 1000,
-        client_id: profile.client_id,
-      };
-      saveToken(profile.url, activeToken);
-    } catch {
-      activeToken = null;
-    }
-  }
-
-  const client = activeToken && !isTokenExpired(activeToken)
-    ? new FrappeClient({ url: profile.url, bearerToken: activeToken.access_token })
-    : new FrappeClient({ url: profile.url, apiKey: profile.api_key, apiSecret: profile.api_secret });
+  const { client, activeToken } = await createClientForProfile(profile);
 
   if (args.flags["debug"] === true) {
     const profileName = args.site ?? cfg.default;
@@ -446,9 +587,13 @@ async function main(): Promise<void> {
       const fields = args.flags["fields"]
         ? String(args.flags["fields"]).split(",").map((f) => f.trim())
         : undefined;
-      const limit = args.flags["limit"] ? parseInt(String(args.flags["limit"]), 10) : 20;
+      const limit = args.flags["limit"] !== undefined ? parsePositiveInt(args.flags["limit"], "--limit") : 20;
+      const offset = args.flags["offset"] !== undefined ? parseNonNegativeInt(args.flags["offset"], "--offset") : undefined;
+      const orderBy = args.flags["order-by"] !== undefined
+        ? (args.flags["order-by"] === true ? die("--order-by requires a value, e.g. --order-by \"modified desc\"") : String(args.flags["order-by"]))
+        : undefined;
 
-      await cmdGet(client, { doctype, name, filters, fields, limit, format: fmt, sparse, stripMeta });
+      await cmdGet(client, { doctype, name, filters, fields, limit, offset, orderBy, format: fmt, sparse, stripMeta });
       break;
     }
 
@@ -467,7 +612,7 @@ async function main(): Promise<void> {
       const fields = args.flags["fields"]
         ? String(args.flags["fields"]).split(",").map((f) => f.trim())
         : undefined;
-      const limit = args.flags["limit"] ? parseInt(String(args.flags["limit"]), 10) : 20;
+      const limit = args.flags["limit"] !== undefined ? parsePositiveInt(args.flags["limit"], "--limit") : 20;
       await cmdSearch(client, { doctype, query, field, filters, fields, limit, format: fmt, sparse, stripMeta });
       break;
     }
@@ -572,12 +717,7 @@ async function main(): Promise<void> {
 
     case "report": {
       const reportName = args.positional[0] ?? die(`Report name required. Example: frappe-ctl ${args.app} report "Accounts Receivable"`);
-      const raw = args.flags["filter"] ?? args.flags["filters"];
-      let filters: Record<string, unknown> = {};
-      if (raw) {
-        try { filters = JSON.parse(String(raw)) as Record<string, unknown>; }
-        catch { die("--filter for report must be a JSON object: --filter '{\"company\":\"Acme\"}'"); }
-      }
+      const filters = parseReportFilters(args.filters, args.flags["filters"]);
       await cmdReport(client, { reportName, filters, format: fmt, sparse });
       break;
     }
@@ -599,7 +739,7 @@ async function main(): Promise<void> {
     }
 
     case "logs": {
-      const limit = args.flags["limit"] ? parseInt(String(args.flags["limit"]), 10) : 20;
+      const limit = args.flags["limit"] !== undefined ? parsePositiveInt(args.flags["limit"], "--limit") : 20;
       const method = args.flags["method"] ? String(args.flags["method"]) : undefined;
       const excludeRaw = args.flags["exclude-method"] ? String(args.flags["exclude-method"]) : undefined;
       const exclude = excludeRaw ? excludeRaw.split(",").map((s) => s.trim()) : undefined;
@@ -621,6 +761,9 @@ async function main(): Promise<void> {
         try { data = JSON.parse(String(raw)) as Record<string, unknown>; }
         catch { die("--data must be valid JSON"); }
       }
+      const concurrency = args.flags["concurrency"]
+        ? parseInt(String(args.flags["concurrency"]), 10)
+        : undefined;
       await cmdBulk(client, {
         subVerb,
         doctype,
@@ -628,6 +771,7 @@ async function main(): Promise<void> {
         data,
         force: args.flags["force"] === true,
         dryRun: args.dryRun,
+        concurrency: Number.isFinite(concurrency) ? concurrency : undefined,
       });
       break;
     }
@@ -676,15 +820,17 @@ async function main(): Promise<void> {
 
   // Bun 1.3.x doesn't drain stdout before exit when piped — empty write with callback
   // blocks until the underlying stream flushes (fixes 64KB pipe truncation on large JSON)
-  await new Promise<void>((resolve) => process.stdout.write("", resolve));
+  await new Promise<void>((resolve) => process.stdout.write("", () => resolve()));
 }
 
-main().catch((err: unknown) => {
-  if (err instanceof FrappeRequestError) {
-    console.error(`error: ${err.message}`);
-    if (err.serverMessage) console.error(`       ${err.serverMessage}`);
-  } else {
-    console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  process.exit(exitCodeFor(err));
-});
+if (import.meta.main) {
+  main().catch((err: unknown) => {
+    if (err instanceof FrappeRequestError) {
+      console.error(`error: ${err.message}`);
+      if (err.serverMessage) console.error(`       ${err.serverMessage}`);
+    } else {
+      console.error(`error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    process.exit(exitCodeFor(err));
+  });
+}

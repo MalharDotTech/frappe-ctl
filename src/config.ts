@@ -71,6 +71,7 @@ export function profileAdd(
     url,
     api_key: apiKey,
     api_secret: apiSecret,
+    ...(existing?.client_id ? { client_id: existing.client_id } : {}),
     // Merge: existing versions survive, new ones overwrite per-key
     app_versions: appVersions
       ? { ...(existing?.app_versions ?? {}), ...appVersions }

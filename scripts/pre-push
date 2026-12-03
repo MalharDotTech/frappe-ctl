@@ -27,8 +27,13 @@ echo ""
 echo -e "${BOLD}━━━ frappe-ctl pre-push checklist ━━━${RESET}"
 echo ""
 
-# ── 1. Tests ────────────────────────────────────────────────────────────────
-echo -e "${BOLD}[1/7] Tests${RESET}"
+# ── 1. Tests & Typecheck ────────────────────────────────────────────────────
+echo -e "${BOLD}[1/7] Tests & Typecheck${RESET}"
+if bun run typecheck; then
+  ok "typecheck passes"
+else
+  fail "typecheck failing — fix before push"
+fi
 if bun test --bail 2>&1 | tail -5; then
   ok "all tests pass"
 else

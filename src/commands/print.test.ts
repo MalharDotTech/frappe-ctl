@@ -9,7 +9,7 @@ const client = new FrappeClient({ url: "http://test.localhost", apiKey: "k", api
 
 function mockFetchBinary(data: Uint8Array, contentType = "application/pdf", status = 200) {
   return spyOn(globalThis, "fetch").mockResolvedValueOnce(
-    new Response(data, { status, headers: { "Content-Type": contentType } }),
+    new Response(new Uint8Array(data), { status, headers: { "Content-Type": contentType } }),
   );
 }
 
